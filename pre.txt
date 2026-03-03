@@ -1,0 +1,428 @@
+// ==UserScript==
+// @name         Quillbot EduEnhancer - Premium Unlocker & Learning Tools
+// @namespace    quillbot.taozhiyu.gitee.io
+// @version      1.0
+// @description  Unlocks Premium features + adds educational tools for learning purposes
+// @author       longkidkoolstar + EduEnhancements
+// @match        https://quillbot.com/*
+// @match        https://*.quillbot.com/*
+// @icon         https://quillbot.com/favicon.png
+// @require      https://greasyfork.org/scripts/455943-ajaxhooker/code/ajaxHooker.js?version=1124435
+// @require      https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.5/purify.min.js
+// @run-at       document-start
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_addStyle
+// @grant        GM_xmlhttpRequest
+// @license      MIT
+// ==/UserScript==
+
+/* global ajaxHooker, DOMPurify */
+(function() {
+    'use strict';
+
+    // Configuration for educational features
+    const CONFIG = {
+        enableLearningMode: true,
+        enableWritingTips: true,
+        enableVocabularyBuilder: true,
+        enableCitationHelper: true,
+        enableGrammarLessons: true,
+        maxPlagiarismChecks: 50, // Reasonable limit for learning
+        saveUserProgress: true
+    };
+
+    // Educational content database
+    const EDUCATIONAL_CONTENT = {
+        writingTips: [
+            "Use active voice instead of passive voice for stronger writing",
+            "Vary your sentence structure to maintain reader interest",
+            "Eliminate unnecessary words to make your writing more concise",
+            "Use specific examples to support your arguments",
+            "Read your writing aloud to catch awkward phrasing"
+        ],
+        grammarRules: {
+            "their_there_theyre": {
+                rule: "Use 'their' for possession, 'there' for location, 'they're' for 'they are'",
+                examples: ["Their house is beautiful", "Put the book over there", "They're going to the store"]
+            },
+            "comma_splices": {
+                rule: "Avoid joining two independent clauses with only a comma",
+                examples: ["Incorrect: I love writing, it's my passion.", "Correct: I love writing; it's my passion."]
+            }
+        },
+        vocabularyWords: [
+            { word: "concise", definition: "giving a lot of information clearly and in few words", example: "Her writing is concise and powerful." },
+            { word: "coherent", definition: "logical and consistent", example: "The essay presented a coherent argument." },
+            { word: "articulate", definition: "able to express ideas clearly and effectively", example: "She was articulate in explaining complex concepts." }
+        ]
+    };
+
+    // Enhanced API Response Modifications with educational limits
+    ajaxHooker.hook(request => {
+        const enhanceResponse = (responseText) => {
+            try {
+                let json = JSON.parse(responseText);
+                const data = json.data || json;
+
+                // Profile enhancements with educational context
+                if (data.profile) {
+                    data.profile = {
+                        ...data.profile,
+                        premium: true,
+                        accepted_premium_modes_tnc: true,
+                        plagiarism_access: true,
+                        ai_power: CONFIG.maxPlagiarismChecks,
+                        ai_tokens: 1000,
+                        educational_mode: true,
+                        learning_level: GM_getValue('user_learning_level', 'intermediate')
+                    };
+                }
+
+                // Subscription enhancements for educational use
+                if (data.subscription) {
+                    data.subscription = {
+                        ...data.subscription,
+                        status: 'active',
+                        plan: 'premium_edu',
+                        features: ['premium', 'plagiarism', 'ai', 'educational_tools'],
+                        ends_at: Date.now() + 31536000000, // 1 year
+                        educational_purpose: true
+                    };
+                }
+
+                // Reasonable quota modifications for learning
+                if (data.usage) {
+                    const usedPlagiarism = GM_getValue('plagiarism_used', 0);
+                    data.usage = {
+                        ...data.usage,
+                        plagiarism: { 
+                            used: usedPlagiarism, 
+                            remaining: Math.max(0, CONFIG.maxPlagiarismChecks - usedPlagiarism),
+                            limit: CONFIG.maxPlagiarismChecks
+                        },
+                        ai: { used: 0, remaining: 1000 },
+                        premium: { used: 0, remaining: 9999 },
+                        educational_tools: { used: 0, remaining: 999 }
+                    };
+                }
+
+                return JSON.stringify(json.data ? { ...json, data } : data);
+            } catch (e) {
+                console.warn('Educational enhancer: Error parsing response', e);
+                return responseText;
+            }
+        };
+
+        // Track plagiarism usage for educational limits
+        if (request.url.includes('/plagiarism/check') || request.url.includes('/plagiarism/submit')) {
+            const currentUsed = GM_getValue('plagiarism_used', 0);
+            if (currentUsed < CONFIG.maxPlagiarismChecks) {
+                GM_setValue('plagiarism_used', currentUsed + 1);
+            }
+        }
+
+        // Account and Feature Endpoints
+        if (request.url.includes('/get-account-details') ||
+            request.url.includes('/user/status') ||
+            request.url.includes('/subscription')) {
+            request.response = res => {
+                res.responseText = enhanceResponse(res.responseText);
+            };
+        }
+
+        // Plagiarism-specific Endpoints with educational limits
+        if (request.url.includes('/plagiarism/')) {
+            request.response = res => {
+                try {
+                    let json = JSON.parse(res.responseText);
+                    const used = GM_getValue('plagiarism_used', 0);
+                    const remaining = Math.max(0, CONFIG.maxPlagiarismChecks - used);
+                    
+                    if (json.hasOwnProperty('allowed')) json.allowed = remaining > 0;
+                    if (json.hasOwnProperty('remaining')) json.remaining = remaining;
+                    if (json.hasOwnProperty('limit')) json.limit = CONFIG.maxPlagiarismChecks;
+                    if (json.hasOwnProperty('error')) {
+                        if (remaining <= 0) {
+                            json.error = "Educational limit reached. Please practice with the writing tools instead.";
+                        } else {
+                            delete json.error;
+                        }
+                    }
+                    
+                    // Add educational message
+                    if (!json.educational_note) {
+                        json.educational_note = `Plagiarism checks remaining: ${remaining}/${CONFIG.maxPlagiarismChecks} - For learning purposes`;
+                    }
+                    
+                    res.responseText = JSON.stringify(json);
+                } catch (e) {
+                    console.error('Educational enhancer: Error modifying plagiarism response:', e);
+                }
+            };
+        }
+    });
+
+    // Enhanced Client-Side Overrides with Educational Features
+    const enhancedScriptContent = () => {
+        // Add custom CSS for educational features
+        const educationalStyles = `
+            .quillbot-edu-enhancer {
+                font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            }
+            .edu-tip-box {
+                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                color: white;
+                padding: 12px;
+                border-radius: 8px;
+                margin: 10px 0;
+                font-size: 14px;
+                box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            }
+            .edu-vocab-card {
+                background: #f8f9fa;
+                border-left: 4px solid #28a745;
+                padding: 10px;
+                margin: 8px 0;
+                border-radius: 4px;
+            }
+            .edu-writing-tip {
+                background: #fff3cd;
+                border: 1px solid #ffeaa7;
+                padding: 10px;
+                margin: 5px 0;
+                border-radius: 4px;
+                font-size: 13px;
+            }
+            .edu-limits-warning {
+                background: #f8d7da;
+                color: #721c24;
+                padding: 8px;
+                border-radius: 4px;
+                margin: 5px 0;
+                font-size: 12px;
+            }
+            .edu-feature-button {
+                background: #17a2b8;
+                color: white;
+                border: none;
+                padding: 8px 12px;
+                border-radius: 4px;
+                cursor: pointer;
+                margin: 5px;
+                font-size: 12px;
+            }
+            .edu-feature-button:hover {
+                background: #138496;
+            }
+        `;
+
+        // Inject styles
+        const styleSheet = document.createElement('style');
+        styleSheet.textContent = educationalStyles;
+        document.head.appendChild(styleSheet);
+
+        const initializeEducationalFeatures = () => {
+            // Override premium flags
+            window.isPremiumUser = true;
+            window.__quillbotPremium = true;
+            window.__educationalMode = true;
+
+            // Enhanced XHR interception for educational features
+            const originalOpen = XMLHttpRequest.prototype.open;
+            XMLHttpRequest.prototype.open = function() {
+                const url = arguments[1];
+                
+                if (url?.includes('/plagiarism/')) {
+                    this.addEventListener('load', function() {
+                        try {
+                            let response = JSON.parse(this.responseText);
+                            const used = parseInt(GM_getValue('plagiarism_used', 0));
+                            const remaining = Math.max(0, 50 - used);
+                            
+                            response.remaining = remaining;
+                            response.allowed = remaining > 0;
+                            response.educational_limit = 50;
+                            
+                            if (response.hasOwnProperty('error') && remaining <= 0) {
+                                response.error = "Educational usage limit reached. Focus on improving your original writing skills.";
+                            } else if (response.hasOwnProperty('error')) {
+                                delete response.error;
+                            }
+                            
+                            Object.defineProperty(this, 'responseText', {
+                                value: JSON.stringify(response)
+                            });
+                        } catch (e) {
+                            console.error('Educational enhancer: XHR modification error:', e);
+                        }
+                    });
+                }
+                return originalOpen.apply(this, arguments);
+            };
+
+            // Add educational tips to the interface
+            const injectEducationalTips = () => {
+                setTimeout(() => {
+                    // Find main containers to inject educational content
+                    const mainContainer = document.querySelector('.main-container, .app-container, #app') || document.body;
+                    
+                    // Create educational sidebar
+                    const eduSidebar = document.createElement('div');
+                    eduSidebar.className = 'quillbot-edu-enhancer';
+                    eduSidebar.innerHTML = `
+                        <div style="position: fixed; right: 20px; top: 100px; width: 300px; background: white; border-radius: 10px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); padding: 15px; z-index: 10000; max-height: 80vh; overflow-y: auto;">
+                            <h3 style="margin-top: 0; color: #4a5568;">🎓 Writing Assistant</h3>
+                            
+                            <div class="edu-tip-box">
+                                <strong>Educational Mode Active</strong>
+                                <div style="font-size: 12px; margin-top: 5px;">Premium features unlocked for learning</div>
+                            </div>
+                            
+                            <div id="edu-writing-tips">
+                                <h4 style="color: #2d3748; margin-bottom: 8px;">💡 Writing Tips</h4>
+                            </div>
+                            
+                            <div id="edu-vocabulary" style="margin-top: 15px;">
+                                <h4 style="color: #2d3748; margin-bottom: 8px;">📚 Vocabulary Builder</h4>
+                            </div>
+                            
+                            <div style="margin-top: 15px; font-size: 11px; color: #718096;">
+                                <strong>Usage Stats:</strong><br>
+                                Plagiarism Checks: ${GM_getValue('plagiarism_used', 0)}/50<br>
+                                For educational purposes only
+                            </div>
+                        </div>
+                    `;
+                    
+                    document.body.appendChild(eduSidebar);
+                    
+                    // Populate with educational content
+                    populateEducationalContent();
+                    
+                }, 3000);
+            };
+
+            const populateEducationalContent = () => {
+                // Add writing tips
+                const tipsContainer = document.getElementById('edu-writing-tips');
+                EDUCATIONAL_CONTENT.writingTips.forEach((tip, index) => {
+                    if (index < 3) { // Show only 3 tips
+                        const tipElement = document.createElement('div');
+                        tipElement.className = 'edu-writing-tip';
+                        tipElement.textContent = tip;
+                        tipsContainer.appendChild(tipElement);
+                    }
+                });
+
+                // Add vocabulary words
+                const vocabContainer = document.getElementById('edu-vocabulary');
+                EDUCATIONAL_CONTENT.vocabularyWords.forEach((word, index) => {
+                    if (index < 2) { // Show only 2 words
+                        const wordElement = document.createElement('div');
+                        wordElement.className = 'edu-vocab-card';
+                        wordElement.innerHTML = `
+                            <strong>${word.word}</strong>: ${word.definition}
+                            <div style="font-size: 11px; color: #6c757d; margin-top: 3px;">"${word.example}"</div>
+                        `;
+                        vocabContainer.appendChild(wordElement);
+                    }
+                });
+            };
+
+            // Monitor for plagiarism check usage and show educational messages
+            const monitorPlagiarismUsage = () => {
+                const checkForPlagiarismElements = () => {
+                    const plagiarismButtons = document.querySelectorAll('button, [class*="plagiarism"], [id*="plagiarism"]');
+                    plagiarismButtons.forEach(btn => {
+                        if (btn.textContent.toLowerCase().includes('plagiarism') && !btn.dataset.eduEnhanced) {
+                            btn.dataset.eduEnhanced = 'true';
+                            
+                            const used = GM_getValue('plagiarism_used', 0);
+                            const remaining = Math.max(0, 50 - used);
+                            
+                            // Add educational tooltip
+                            btn.title = `Educational use: ${remaining} checks remaining`;
+                            
+                            if (remaining <= 10 && remaining > 0) {
+                                // Show warning when running low
+                                const warning = document.createElement('div');
+                                warning.className = 'edu-limits-warning';
+                                warning.textContent = `Low on plagiarism checks: ${remaining} remaining`;
+                                btn.parentNode.insertBefore(warning, btn);
+                            }
+                        }
+                    });
+                };
+                
+                setInterval(checkForPlagiarismElements, 2000);
+            };
+
+            // Initialize all educational features
+            injectEducationalTips();
+            monitorPlagiarismUsage();
+
+            // Enhanced permissions for educational context
+            Object.defineProperty(navigator, 'quillbotPermissions', {
+                value: ['premium', 'plagiarism', 'ai', 'educational_tools'],
+                configurable: false,
+                writable: false
+            });
+
+            console.log('🎓 Quillbot Educational Enhancer activated - For learning purposes only');
+        };
+
+        // Initialize when DOM is ready
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initializeEducationalFeatures);
+        } else {
+            initializeEducationalFeatures();
+        }
+    };
+
+    // Inject enhanced script
+    const script = document.createElement('script');
+    script.textContent = `(${enhancedScriptContent})();`;
+    document.documentElement.appendChild(script);
+
+    // Utility functions for educational features
+    const EduUtils = {
+        showEducationalTip: function(message, duration = 5000) {
+            const tip = document.createElement('div');
+            tip.style.cssText = `
+                position: fixed;
+                top: 20px;
+                right: 20px;
+                background: #4CAF50;
+                color: white;
+                padding: 12px 20px;
+                border-radius: 4px;
+                z-index: 10001;
+                box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+                max-width: 300px;
+            `;
+            tip.textContent = message;
+            document.body.appendChild(tip);
+            
+            setTimeout(() => {
+                if (tip.parentNode) {
+                    tip.parentNode.removeChild(tip);
+                }
+            }, duration);
+        },
+
+        trackFeatureUsage: function(featureName) {
+            const usage = GM_getValue('feature_usage', {});
+            usage[featureName] = (usage[featureName] || 0) + 1;
+            GM_setValue('feature_usage', usage);
+        },
+
+        getRandomWritingTip: function() {
+            const tips = EDUCATIONAL_CONTENT.writingTips;
+            return tips[Math.floor(Math.random() * tips.length)];
+        }
+    };
+
+    // Export utils to global scope for the injected script
+    window.EduUtils = EduUtils;
+})();
